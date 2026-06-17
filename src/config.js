@@ -109,11 +109,7 @@ export function getIPAddress() {
       }
     }
   }
+  // No external IPv4 found; fall back to loopback so callers never interpolate
+  // `undefined` into a server address banner.
+  return '127.0.0.1';
 }
-
-export default {
-  readConfig,
-  writeConfig,
-  normalizeConfig,
-  getIPAddress,
-};
