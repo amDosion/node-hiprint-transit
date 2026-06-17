@@ -247,4 +247,38 @@ describe('validateFileExportTask', () => {
       actualBytes: undefined,
     });
   });
+
+  it('still accepts a valid data-only payload', () => {
+    assert.deepEqual(
+      validateFileExportTask({
+        size: 5,
+        data: Buffer.from('hello').toString('base64'),
+      }),
+      { ok: true, declaredBytes: 5, actualBytes: 5 },
+    );
+  });
+
+  it('measures every payload field so a large data field cannot bypass the limit', () => {
+    const smallPayload = Buffer.from('hi').toString('base64');
+    const hugeData = Buffer.alloc(MAX_FILE_EXPORT_BYTES + 1).toString('base64');
+    const result = validateFileExportTask({
+      size: 2,
+      payload: smallPayload,
+      data: hugeData,
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.code, FILE_EXPORT_ERRORS.FILE_TOO_LARGE);
+    assert.equal(result.actualBytes, MAX_FILE_EXPORT_BYTES + 1);
+  });
+
+  it('rejects when any payload field is not valid base64', () => {
+    const validPayload = Buffer.from('hi').toString('base64');
+    const result = validateFileExportTask({
+      size: 2,
+      payload: validPayload,
+      data: 'not base64!',
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.code, FILE_EXPORT_ERRORS.INVALID_PAYLOAD);
+  });
 });

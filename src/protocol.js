@@ -156,13 +156,21 @@ function base64DecodedByteLength(value) {
 }
 
 function fileExportPayloadBytes(options) {
-  if (typeof options?.payload === 'string') {
-    return base64DecodedByteLength(options.payload);
+  // Both `payload` and `data` are forwarded verbatim to the print client, so
+  // every payload-bearing field must be measured. Otherwise a small valid
+  // `payload` could shepherd an oversized `data` field past the size limit.
+  const fields = [];
+  if (typeof options?.payload === 'string') fields.push(options.payload);
+  if (typeof options?.data === 'string') fields.push(options.data);
+  if (fields.length === 0) return undefined;
+
+  let maxBytes = 0;
+  for (const field of fields) {
+    const bytes = base64DecodedByteLength(field);
+    if (bytes === null) return null;
+    maxBytes = Math.max(maxBytes, bytes);
   }
-  if (typeof options?.data === 'string') {
-    return base64DecodedByteLength(options.data);
-  }
-  return undefined;
+  return maxBytes;
 }
 
 export function validateFileExportTask(
