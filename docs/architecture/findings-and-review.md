@@ -1,7 +1,7 @@
 # 发现清单、代码审查与建议
 
-> 来源:作者人工通读 + `typescript-reviewer`(质量)+ `security-reviewer`(安全)两个独立子代理审查 + 本次简化的 `/code-review`。全部基于实际代码(2026-06-17,含 git 历史取证)。
-> **本次仅落地「行为保持」的简化**(A 区);所有问题在 B–D 区登记,留待按风险评审后单独修复。
+> 来源:作者人工通读 + `typescript-reviewer`(质量)+ `security-reviewer`(安全)两个独立子代理审查 + 各项修复的 `/code-review`。全部基于实际代码(2026-06-17,含 git 历史取证)。
+> **第一轮(A 区)**:行为保持的简化。**第二轮(A2 区)**:在分支 `fix/remediation-2026-06-17` 上逐个落地、可由测试/冒烟证明「合法行为不变」的安全与健壮性修复。其余项(SEC-1 私钥轮换、需改对外契约或在无测试的 `index.js` 上做高风险改动者)仍在 B–D/F 区登记,待按风险单独评审。
 
 ---
 
@@ -21,6 +21,30 @@
 - 两处提取的辅助函数为函数声明(提升),仅在 socket 事件触发时引用 `CLIENT`/`filterPrinters`,运行期已初始化,无 TDZ 风险。
 - `ippPrint`/`ippRequest` 的「无 client / client 不存在 / 正常」三分支与原内联实现的 emit/log/return 行为逐条对齐。
 - **决策:APPROVE**(仅含去重,验证全绿)。
+
+---
+
+## A2. 第二轮已实施(逐个修复,合法行为不变)
+
+> 分支 `fix/remediation-2026-06-17`,每项独立 commit,均经 `node --test` 与(涉及启动者)运行冒烟验证。测试由 24 项增至 **33 项**。
+
+| 编号       | 级别     | 修复                                                                                                                   | 文件                           | 行为保持证据                                                                                                      |
+| ---------- | -------- | ---------------------------------------------------------------------------------------------------------------------- | ------------------------------ | ----------------------------------------------------------------------------------------------------------------- |
+| **SEC-3**  | CRITICAL | `tokenMatches` 从拼接 `\S+` 正则改为线性可达性扫描 `wildcardTokenMatch`,消除多通配符 ReDoS;顺带删死代码 `escapeRegExp` | `src/protocol.js`              | **差分测试 315 组**对照原正则逐一等价 + ReDoS 回归(原会回溯阻塞,新 8ms 返回);复杂度受 `MAX_TOKEN_LENGTH=256` 上界 |
+| **SEC-2**  | CRITICAL | 8 个回执点统一用纯函数 `replyTargetMatchesToken(io.sockets.sockets, sToken, replyId)` 守卫,阻断跨 token 伪造回执       | `index.js` + `src/protocol.js` | 合法回执的 `replyId` 必与响应方同 token(请求侧已按同一 raw token 隔离);纯函数全分支单测                           |
+| **SEC-11** | MEDIUM   | `fileExportPayloadBytes` 改为测量 `payload`/`data` 全部字段取最大值,堵住大 `data` 旁路                                 | `src/protocol.js`              | 单字段(payload 或 data)流程逐字节不变(既有 + data-only 测试);双字段大 data 被 `FILE_TOO_LARGE`/`SIZE_MISMATCH` 拦 |
+| **Q-1**    | CRITICAL | SSL 证书无 `subjectAltName` 时回退主机 IP,避免 `.altNames` 解引用崩溃                                                  | `index.js`                     | 有 SAN 时分支行为不变;仅无 SAN(原必崩)改为回退                                                                    |
+| **Q-2**    | HIGH     | `readConfig().then` 增加 `.catch`:致命启动错误打印并 `exit(1)`,替代裸 unhandled rejection                              | `index.js`                     | 仅错误路径;正常启动冒烟通过                                                                                       |
+| **Q-3**    | HIGH     | SIGINT 的 `log().then` 增加 `.catch`,日志失败也能退出                                                                  | `index.js`                     | 仅关闭失败路径                                                                                                    |
+| **Q-7**    | HIGH     | `getIPAddress` 无外部 IPv4 时回退 `127.0.0.1`,横幅不再 `undefined`                                                     | `src/config.js`                | 有 IP 时不变;新增「永不返回 undefined」契约测试                                                                   |
+| **Q-9**    | 风格     | ES 模块中 `var` → `let`                                                                                                | `index.js`                     | 等价                                                                                                              |
+
+### 各项 `/code-review` 结论
+
+- **SEC-3**:差分等价证明合法 token 匹配完全一致,无鉴权绕过/误拒;无指数放大。**APPROVE**。
+- **SEC-2**:回执隔离边界(`handshake.auth.token === sToken`)与房间/`CLIENT`/`webClients` 过滤一致;8 路径全覆盖;不误伤合法同 token。**APPROVE**。
+- **SEC-11**:仅多字段(非法/攻击)载荷被拒,合法单字段不变。**APPROVE**。
+- **Q-1/2/3/7/9**:均限于错误/边缘/等价改动,正常路径可观察行为不变。**APPROVE**。
 
 ---
 
@@ -88,14 +112,16 @@
 
 ## F. 建议的后续 PR 拆分(各自独立、可回滚,按优先级)
 
-1. **【最高】安全-密钥**:吊销并轮换 `*.printjs.cn` 证书;`git filter-repo` 清除 `src/ssl.*` 历史;加入 `.gitignore`;rollup/Dockerfile 改运行时挂载(SEC-1/SEC-6)。
-2. **【最高】安全-鉴权算法**:`tokenMatches` 改 O(n·m) 非回溯字符串扫描(SEC-3);鉴权加 IP 限流(SEC-7)。
-3. **【高】安全-越权**:回执路径改服务端 `taskId→发起方 socketId` 路由或校验同 token(SEC-2),配回归测试。
-4. **【高】安全-准入**:拒绝默认 token 启动 + 自动生成随机 token(SEC-4);`cors.origin` 改白名单(SEC-5)。
-5. **【高】健壮性**:Q-1/Q-2/Q-3/Q-4/Q-5/Q-7 错误处理,各配测试。
-6. **【中】内存/校验**:`CLIENT` token 清理(SEC-9/Q-6);`clientInfo`/`file.export` 字段白名单与单字段化(SEC-8/SEC-11)。
+1. **【最高】安全-密钥**:吊销并轮换 `*.printjs.cn` 证书;`git filter-repo` 清除 `src/ssl.*` 历史;加入 `.gitignore`;rollup/Dockerfile 改运行时挂载(SEC-1/SEC-6)。**← 待用户:含不可逆的证书吊销与历史重写,本轮未动。**
+2. **【最高】安全-鉴权算法**:~~`tokenMatches` 改 O(n·m) 非回溯扫描(SEC-3)~~ ✅ **A2 已完成**;鉴权加 IP 限流(SEC-7)仍待办。
+3. **【高】安全-越权**:~~回执路径校验同 token(SEC-2)+ 回归测试~~ ✅ **A2 已完成**。
+4. **【高】安全-准入**:拒绝默认 token 启动 + 自动生成随机 token(SEC-4);`cors.origin` 改白名单(SEC-5)。**← 改对外契约/默认行为,需用户确认后单独做。**
+5. **【高】健壮性**:~~Q-1/Q-2/Q-3/Q-7~~ ✅ **A2 已完成**;Q-4/Q-5(`init.js`/`start.js` 的 Promise 反模式)仍待办。
+6. **【中】内存/校验**:`CLIENT` token 清理(SEC-9/Q-6);`clientInfo` 字段白名单(SEC-8)仍待办;~~`file.export` 多字段校验(SEC-11)~~ ✅ **A2 已完成**。
 7. **【中】信息泄露**:`serverInfo` 按 token 过滤、token 掩码、test 模式缩短超时(SEC-10/SEC-12/SEC-13)。
-8. **【低】一致性清理**:Q-15 i18n 缺键、`var`→`let`、`readline` 冗余、默认配置去重、死代码、`fs/promises`。
+8. **【低】一致性清理**:Q-15 i18n 缺键、~~`var`→`let`(Q-9)~~ ✅、`readline` 冗余、默认配置去重、死代码、`fs/promises`。
 9. **【低】文档**:按 E 区修订 README。
 
-> 严重度汇总:CRITICAL ×4(SEC-1/2/3、Q-1)· HIGH ×10 · MEDIUM ×10 · LOW ×9。生产部署前应优先处理 F 区 1–4 项。
+> 严重度汇总:CRITICAL ×4(SEC-1/2/3、Q-1)· HIGH ×10 · MEDIUM ×10 · LOW ×9。
+> **本轮(A2)已闭合**:SEC-2、SEC-3、SEC-11、Q-1、Q-2、Q-3、Q-7、Q-9(8 项,含 3 个 CRITICAL/2 个其余 CRITICAL 级 Q-1)。
+> **生产部署前仍须用户处置**:SEC-1(私钥,不可逆)、SEC-4/SEC-5(准入/CORS,改默认行为)、SEC-7(限流)。

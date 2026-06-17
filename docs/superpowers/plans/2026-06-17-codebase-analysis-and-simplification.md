@@ -22,20 +22,20 @@
 
 ### 1.1 模块职责矩阵
 
-| 文件 | 职责 | 性质 |
-|---|---|---|
-| `index.js` | 服务启动、SSL 装配、Socket.IO 鉴权中间件、连接生命周期、所有事件中转、定时刷新打印机 | 有副作用,无测试 |
-| `src/config.js` | 读/写/归一化 `config.json`、本机 IPv4 探测 | 部分纯(normalizeConfig 有测试) |
-| `src/init-config.js` | init 向导的端口/token 校验与解析(纯) | 纯,有测试 |
-| `src/protocol.js` | `filterPrinters` / `tokenMatches` / `validateFileExportTask` + base64 工具(纯) | 纯,有测试 |
-| `src/log.js` | 按天追加写 `logs/YYYY-MM-DD.log` | 有副作用 |
-| `init.js` | 交互式配置向导(inquirer) | 有副作用,init-script 集成测试覆盖 |
-| `start.js` | 交互式启动菜单(选择 index/init 并 spawn) | 有副作用,无测试 |
-| `rollup.config.js` | 双格式打包 + 资产复制(locales/ssl/config/package) | 构建 |
-| `scripts/fetchNode.js` | 下载 win-x64 `node.exe` | 构建(打包用) |
-| `scripts/createExe.js` | 用 7z SFX 打自解压 exe | 构建(打包用) |
-| `scripts/docker-smoke.js` + `.sh` | Docker 构建 smoke(Win 下走 WSL) | CI/本地门禁 |
-| `scripts/codex/*` | Codex 工作流文件校验/非交互执行 | 流程门禁 |
+| 文件                              | 职责                                                                                 | 性质                              |
+| --------------------------------- | ------------------------------------------------------------------------------------ | --------------------------------- |
+| `index.js`                        | 服务启动、SSL 装配、Socket.IO 鉴权中间件、连接生命周期、所有事件中转、定时刷新打印机 | 有副作用,无测试                   |
+| `src/config.js`                   | 读/写/归一化 `config.json`、本机 IPv4 探测                                           | 部分纯(normalizeConfig 有测试)    |
+| `src/init-config.js`              | init 向导的端口/token 校验与解析(纯)                                                 | 纯,有测试                         |
+| `src/protocol.js`                 | `filterPrinters` / `tokenMatches` / `validateFileExportTask` + base64 工具(纯)       | 纯,有测试                         |
+| `src/log.js`                      | 按天追加写 `logs/YYYY-MM-DD.log`                                                     | 有副作用                          |
+| `init.js`                         | 交互式配置向导(inquirer)                                                             | 有副作用,init-script 集成测试覆盖 |
+| `start.js`                        | 交互式启动菜单(选择 index/init 并 spawn)                                             | 有副作用,无测试                   |
+| `rollup.config.js`                | 双格式打包 + 资产复制(locales/ssl/config/package)                                    | 构建                              |
+| `scripts/fetchNode.js`            | 下载 win-x64 `node.exe`                                                              | 构建(打包用)                      |
+| `scripts/createExe.js`            | 用 7z SFX 打自解压 exe                                                               | 构建(打包用)                      |
+| `scripts/docker-smoke.js` + `.sh` | Docker 构建 smoke(Win 下走 WSL)                                                      | CI/本地门禁                       |
+| `scripts/codex/*`                 | Codex 工作流文件校验/非交互执行                                                      | 流程门禁                          |
 
 ### 1.2 中转(transit)机制——基于代码的事实
 
@@ -44,12 +44,14 @@
 **分组与角色**:`CLIENT` 是 `Map<token, { [socketId]: clientRecord }>`。角色由握手参数区分:`handshake.query.client === 'electron-hiprint'` 为打印客户端,否则为 web 客户端。两类分别加入房间 `${token}_electron-hiprint`、`${token}_web-client`。`handshake.query.test === 'true'` 为探活连接,收到 `serverInfo` 后 5 秒自动断开。
 
 **转发模型**(请求→目标→回执):
+
 1. web 端 `emit(event, options)`,其中 `options.client` = 目标 electron 客户端 socketId。
 2. 服务端校验 `options.client` 存在且属于同一 token,再 `socket.to(options.client).emit(event, { ...options, replyId: socket.id })`——**注入 replyId = 发起方 socketId**。
 3. electron 客户端处理后 `emit(`${event}-success`|`${event}-error`|'success'|'error'|...回调, { ...options })`(回传 `replyId`)。
 4. 服务端 `socket.to(options.replyId).emit(...)` 把回执投回发起方。
 
 **事件族**(`index.js`):
+
 - 打印族 `printEvents = [news, printByFragments, render-jpeg, render-pdf, render-print]`,每个含 `-success`/`-error` 回执(`:338-389`)。
 - IPP 族 `ippPrint`/`ippRequest`(转发)+ `ippPrinterConnected`/`ippPrinterCallback`/`ippRequestCallback`(回执)(`:277-335`)。
 - 文件导出 `file.export.v1`(`:391-449`):需目标客户端在 `clientInfo.capabilities.fileExport.enabled === true`,并通过 `validateFileExportTask`(base64 合法性 + 声明大小=实际解码大小 + ≤50MB),回执族 `file.export.v1.{progress,success,error}`。
@@ -71,25 +73,25 @@
 
 ### 冗余(本次将消除)
 
-| 编号 | 位置 | 描述 | 处置 |
-|---|---|---|---|
-| R1 | `index.js:189-205` 与 `:248-264` | 聚合 `allPrinterList` 的 16 行逻辑完全重复 | 提取 `collectPrinterList()` |
-| R2 | `index.js:277-294`(ippPrint)与 `:311-328`(ippRequest) | 「校验 client→转发→日志」结构完全相同,仅日志 key 不同 | 提取 `relayToTargetClient()` |
-| R3 | `src/config.js:114-119` | `export default { ... }` 重复罗列命名导出,无任何引用 | 删除 default 导出 |
+| 编号 | 位置                                                  | 描述                                                  | 处置                         |
+| ---- | ----------------------------------------------------- | ----------------------------------------------------- | ---------------------------- |
+| R1   | `index.js:189-205` 与 `:248-264`                      | 聚合 `allPrinterList` 的 16 行逻辑完全重复            | 提取 `collectPrinterList()`  |
+| R2   | `index.js:277-294`(ippPrint)与 `:311-328`(ippRequest) | 「校验 client→转发→日志」结构完全相同,仅日志 key 不同 | 提取 `relayToTargetClient()` |
+| R3   | `src/config.js:114-119`                               | `export default { ... }` 重复罗列命名导出,无任何引用  | 删除 default 导出            |
 
 ### 问题(本次仅记录,交由 code-review,不在「保持行为不变」范围内改)
 
-| 编号 | 位置 | 级别 | 描述 |
-|---|---|---|---|
-| P1 | `src/ssl.key` / `src/ssl.pem` | HIGH(安全) | 真实 RSA 私钥被提交进仓库,且 rollup 复制进 dist/out 与 Docker 镜像 |
-| P2 | 回执路径(success/error/-success/-error/ipp*Callback/file.export.v1.*) | MEDIUM(安全) | 直接信任客户端回传的 `options.replyId` 做 `socket.to(replyId)`,无同 token 校验,存在跨 token 投递伪造回执的可能 |
-| P3 | `index.js:127-128, 487` | MEDIUM | `CLIENT` 的 token 键永不删除,不同(可通配)token 累积致内存无界增长 |
-| P4 | `index.js:84-87` | MEDIUM | SSL 证书无 SAN 扩展时 `.find(...).altNames` 抛错使启动崩溃 |
-| P5 | `index.js:508-512` | LOW | `SIGINT` 中 `log().then()` 无 `.catch`,日志失败则不退出 |
-| P6 | `index.js` 多处 + i18n | LOW | `file.export.v1` 及 test 连接日志使用的 i18n key 未在 `en.json`/`zh.json` 定义;i18n 默认 `updateFiles` 可能在运行时回写 locale 文件 |
-| P7 | `index.js:63,65,87` | LOW | 使用 `var`,与其余 `const`/`let` 风格不一致 |
-| P8 | `init.js:26-29`、`start.js:18-21` | LOW | 创建了 `readline` 接口但仅用于 `rl.close()`,inquirer v14 自管终端,属冗余 |
-| P9 | `src/init-config.js:27` | LOW | `buildInitConfig` 仅被测试引用,生产未用,且与 `config.normalizeConfig` 逻辑重叠 |
+| 编号 | 位置                                                                  | 级别         | 描述                                                                                                                                |
+| ---- | --------------------------------------------------------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| P1   | `src/ssl.key` / `src/ssl.pem`                                         | HIGH(安全)   | 真实 RSA 私钥被提交进仓库,且 rollup 复制进 dist/out 与 Docker 镜像                                                                  |
+| P2   | 回执路径(success/error/-success/-error/ipp*Callback/file.export.v1.*) | MEDIUM(安全) | 直接信任客户端回传的 `options.replyId` 做 `socket.to(replyId)`,无同 token 校验,存在跨 token 投递伪造回执的可能                      |
+| P3   | `index.js:127-128, 487`                                               | MEDIUM       | `CLIENT` 的 token 键永不删除,不同(可通配)token 累积致内存无界增长                                                                   |
+| P4   | `index.js:84-87`                                                      | MEDIUM       | SSL 证书无 SAN 扩展时 `.find(...).altNames` 抛错使启动崩溃                                                                          |
+| P5   | `index.js:508-512`                                                    | LOW          | `SIGINT` 中 `log().then()` 无 `.catch`,日志失败则不退出                                                                             |
+| P6   | `index.js` 多处 + i18n                                                | LOW          | `file.export.v1` 及 test 连接日志使用的 i18n key 未在 `en.json`/`zh.json` 定义;i18n 默认 `updateFiles` 可能在运行时回写 locale 文件 |
+| P7   | `index.js:63,65,87`                                                   | LOW          | 使用 `var`,与其余 `const`/`let` 风格不一致                                                                                          |
+| P8   | `init.js:26-29`、`start.js:18-21`                                     | LOW          | 创建了 `readline` 接口但仅用于 `rl.close()`,inquirer v14 自管终端,属冗余                                                            |
+| P9   | `src/init-config.js:27`                                               | LOW          | `buildInitConfig` 仅被测试引用,生产未用,且与 `config.normalizeConfig` 逻辑重叠                                                      |
 
 ---
 
@@ -100,6 +102,7 @@
 **Files:** Modify `index.js`
 
 **Interfaces:**
+
 - Produces: `collectPrinterList(clients, defaultPrinterOnly) -> Array`,纯函数,返回与原内联逻辑逐字段一致的聚合数组。
 
 - [ ] **Step 1:** 在 `index.js` 模块作用域(`isFileExportEnabled` 之后)新增:
@@ -109,15 +112,17 @@ function collectPrinterList(clients, defaultPrinterOnly) {
   const allPrinterList = [];
   Object.keys(clients).forEach((key) => {
     const client = clients[key];
-    filterPrinters(client.printerList, defaultPrinterOnly).forEach((printer) => {
-      allPrinterList.push({
-        ...printer,
-        server: Object.assign({}, client, {
-          clientId: key,
-          printerList: undefined,
-        }),
-      });
-    });
+    filterPrinters(client.printerList, defaultPrinterOnly).forEach(
+      (printer) => {
+        allPrinterList.push({
+          ...printer,
+          server: Object.assign({}, client, {
+            clientId: key,
+            printerList: undefined,
+          }),
+        });
+      },
+    );
   });
   return allPrinterList;
 }
@@ -126,22 +131,22 @@ function collectPrinterList(clients, defaultPrinterOnly) {
 - [ ] **Step 2:** 将 `:188-205`(web 连接时)整段替换为:
 
 ```js
-        // Send all printer list to web client
-        socket.emit(
-          'printerList',
-          collectPrinterList(CLIENT.get(sToken), defaultPrinterOnly),
-        );
+// Send all printer list to web client
+socket.emit(
+  'printerList',
+  collectPrinterList(CLIENT.get(sToken), defaultPrinterOnly),
+);
 ```
 
 - [ ] **Step 3:** 将 `:247-265`(refreshPrinterList setTimeout 内)整段替换为:
 
 ```js
-      setTimeout(() => {
-        socket.emit(
-          'printerList',
-          collectPrinterList(CLIENT.get(sToken), defaultPrinterOnly),
-        );
-      }, 1000 * 2);
+setTimeout(() => {
+  socket.emit(
+    'printerList',
+    collectPrinterList(CLIENT.get(sToken), defaultPrinterOnly),
+  );
+}, 1000 * 2);
 ```
 
 - [ ] **Step 4:** `node --check index.js` 通过。
@@ -151,6 +156,7 @@ function collectPrinterList(clients, defaultPrinterOnly) {
 **Files:** Modify `index.js`
 
 **Interfaces:**
+
 - Produces: `relayToTargetClient(socket, sToken, event, options) -> boolean`,成功转发返回 `true`,因缺少/不存在 client 而 emit error 返回 `false`。
 
 - [ ] **Step 1:** 新增模块函数:
@@ -173,21 +179,21 @@ function relayToTargetClient(socket, sToken, event, options) {
 - [ ] **Step 2:** `ippPrint` handler 替换为:
 
 ```js
-    socket.on('ippPrint', (options) => {
-      if (relayToTargetClient(socket, sToken, 'ippPrint', options)) {
-        log(i18n.__('%s send ippPrint to %s', socket.id, options.client));
-      }
-    });
+socket.on('ippPrint', (options) => {
+  if (relayToTargetClient(socket, sToken, 'ippPrint', options)) {
+    log(i18n.__('%s send ippPrint to %s', socket.id, options.client));
+  }
+});
 ```
 
 - [ ] **Step 3:** `ippRequest` handler 替换为:
 
 ```js
-    socket.on('ippRequest', (options) => {
-      if (relayToTargetClient(socket, sToken, 'ippRequest', options)) {
-        log(i18n.__('%s send ippRequest to %s', socket.id, options.client));
-      }
-    });
+socket.on('ippRequest', (options) => {
+  if (relayToTargetClient(socket, sToken, 'ippRequest', options)) {
+    log(i18n.__('%s send ippRequest to %s', socket.id, options.client));
+  }
+});
 ```
 
 > 注意:`printEvents` 与 `file.export.v1` 的 error payload 含 `templateId`/`taskId` 且日志 key 不同,**不复用此 helper**,保持原样以严格保行为。
