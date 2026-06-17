@@ -1,0 +1,101 @@
+# 发现清单、代码审查与建议
+
+> 来源:作者人工通读 + `typescript-reviewer`(质量)+ `security-reviewer`(安全)两个独立子代理审查 + 本次简化的 `/code-review`。全部基于实际代码(2026-06-17,含 git 历史取证)。
+> **本次仅落地「行为保持」的简化**(A 区);所有问题在 B–D 区登记,留待按风险评审后单独修复。
+
+---
+
+## A. 本次已实施(行为保持简化)
+
+| 编号 | 改动                                                                           | 文件            | 效果            |
+| ---- | ------------------------------------------------------------------------------ | --------------- | --------------- |
+| S1   | 提取 `collectPrinterList()`,消除两处 16 行重复的打印机聚合块                   | `index.js`      | 去重,单一出处   |
+| S2   | 提取 `relayToTargetClient()`,合并 `ippPrint`/`ippRequest` 的「校验→转发→日志」 | `index.js`      | 去重,逐字段等价 |
+| S3   | 删除 `src/config.js` 无引用的 `export default {…}`                             | `src/config.js` | 去死代码        |
+
+**验证**:`node --check` 通过;`node --test` 24/24 通过(改动前后一致);`prettier --check` 通过。源码净 **−27 行**。
+
+### `/code-review` 结论(本次 diff)
+
+- **CRITICAL / HIGH:无**。改动为纯机械重构。
+- 两处提取的辅助函数为函数声明(提升),仅在 socket 事件触发时引用 `CLIENT`/`filterPrinters`,运行期已初始化,无 TDZ 风险。
+- `ippPrint`/`ippRequest` 的「无 client / client 不存在 / 正常」三分支与原内联实现的 emit/log/return 行为逐条对齐。
+- **决策:APPROVE**(仅含去重,验证全绿)。
+
+---
+
+## B. 安全发现(security-reviewer,含 git 取证与实测)
+
+| ID     | 级别     | 位置                                                                                                            | 问题与攻击面                                                                                                                                                                                                                 |
+| ------ | -------- | --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| SEC-1  | CRITICAL | `src/ssl.key` / `src/ssl.pem` + `rollup.config.js` + `Dockerfile`                                               | **真实 Let's Encrypt 私钥(`*.printjs.cn`)被提交进 git**;历史中至少存在两把不同私钥(commit `7b2f015` 一把、`099cd65` 换成当前一把)。rollup 无条件复制进 dist/out,Dockerfile 烤进每个 GHCR 镜像层。可用于冒充该域名做 TLS MITM |
+| SEC-2  | CRITICAL | `index.js` 回执路径(success/error/`<event>`-success/-error/ipp\*Callback/ippPrinterConnected/file.export.v1.\*) | **跨 token 套接字劫持**:回执直接用客户端回传的 `options.replyId` 做 `socket.to(replyId).emit`,无同 token 校验。某 token 下的已认证客户端可向**其它 token** 的 web socket 注入伪造的成功/失败/打印机/文件导出事件             |
+| SEC-3  | CRITICAL | `src/protocol.js`(`tokenMatches`)+ `index.js:116`(鉴权中间件)                                                   | **ReDoS 实测可利用**:当配置 token 含 ≥2 个 `*` 时,`\S+` 拼接产生灾难性回溯;实测 252 字符候选 token 使事件循环阻塞 >10s。鉴权中间件在每次连接时运行、无限流,未认证攻击者可洪泛连接致全服 DoS。(默认/单通配符 token 不受影响)  |
+| SEC-4  | HIGH     | `src/config.js:22` / `src/init-config.js:3`                                                                     | 默认 token `vue-plugin-hiprint` 为公开值,`normalizeToken` 仅拦截 <6 字符,不拦默认值;接受默认即任意人可连                                                                                                                     |
+| SEC-5  | HIGH     | `index.js:93-98`                                                                                                | `cors.origin: '*'`,任意网页可发起跨源 WebSocket;LAN/内网部署下恶意页面可在受害者浏览器内连服务、枚举打印机、静默打印                                                                                                         |
+| SEC-6  | HIGH     | `src/ssl.pem` + `index.js`(过期检查)                                                                            | 证书 `notAfter: 2025-03-02`,已过期 15 个月且为第三方域名;代码仅 `console.warn` 不阻断启动                                                                                                                                    |
+| SEC-7  | HIGH     | `index.js:114-122`                                                                                              | 鉴权无限流/退避/封禁,可无限暴力猜 token,并放大 SEC-3 的 ReDoS                                                                                                                                                                |
+| SEC-8  | MEDIUM   | `index.js:216-225`(`clientInfo`)/`:228-234`(`printerList`)                                                      | 客户端数据未校验形状即 `Object.assign` 进 CLIENT 并广播给同 token web 端,存在超大字段、覆盖 `clientId`/`capabilities`、以及下游未净化渲染的 XSS 面                                                                           |
+| SEC-9  | MEDIUM   | `index.js`(`CLIENT` 维护)                                                                                       | token 键永不删除;配合通配符 token,反复用不同候选值连接致 `CLIENT` Map 无界增长(同 [Q-6])                                                                                                                                     |
+| SEC-10 | MEDIUM   | `index.js:131-163`(`serverInfo`)                                                                                | `allClients`/`allWebClients` 跨所有 token 统计后下发给每个连接,泄露其它租户连接拓扑;`totalmem`/`freemem` 亦外泄                                                                                                              |
+| SEC-11 | MEDIUM   | `src/protocol.js:84-92` + `index.js`(转发)                                                                      | **文件导出双字段绕过**:`fileExportPayloadBytes` 优先看 `payload`,`data` 字段不被校验却随 `{...options}` 原样转发,可携带 50MB 的 `data` 绕过大小上限                                                                          |
+| SEC-12 | LOW      | `index.js:105-111`                                                                                              | 启动时明文打印完整 token 到 stdout/日志                                                                                                                                                                                      |
+| SEC-13 | LOW      | `index.js:165-213`(test 模式)                                                                                   | `?test=true` 连接过认证后持有 socket 5 秒,可慢连接 DoS;且仍收到全局拓扑 `serverInfo`                                                                                                                                         |
+
+## C. 质量 / 正确性发现(typescript-reviewer + 作者)
+
+| ID   | 级别       | 位置                              | 问题                                                                                                      |
+| ---- | ---------- | --------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| Q-1  | CRITICAL   | `index.js`(SSL 域名提取)          | 证书无 `subjectAltName` 时 `.find(...).altNames` 抛错,SSL 模式启动即崩溃                                  |
+| Q-2  | HIGH       | `index.js`(`readConfig().then`)   | 顶层 Promise 无 `.catch`,`config.json` 缺失/损坏则静默不启动                                              |
+| Q-3  | HIGH       | `index.js`(SIGINT)                | `log().then(exit)` 无 `.catch`,日志失败则进程不退出                                                       |
+| Q-4  | HIGH       | `init.js`(setLang/setPort/...)    | `new Promise(r => inquirer.then(r))` 无 reject,prompt 失败则永挂(Promise 构造反模式)                      |
+| Q-5  | HIGH       | `start.js`                        | 顶层 `inquirer.prompt().then` 无 `.catch`,取消则未处理且 `rl` 不关闭                                      |
+| Q-6  | HIGH       | `index.js`(`CLIENT`)              | token 键永不删除致内存增长;10min 定时器对空 token 也广播(同 SEC-9)                                        |
+| Q-7  | HIGH       | `src/config.js`(`getIPAddress`)   | 无外部 IPv4 时返回 `undefined` → 横幅 `http://undefined:port`                                             |
+| Q-8  | HIGH(语义) | `src/protocol.js`(`tokenMatches`) | `*` 实现为 `\S+`(≥1 字符),与常见 glob「0+」不同,易致鉴权预期外失败                                        |
+| Q-9  | HIGH(风格) | `index.js:63,65,87`               | ES 模块中用 `var`                                                                                         |
+| Q-10 | MEDIUM     | `index.js` 多处 `log()`           | fire-and-forget,磁盘错误被吞                                                                              |
+| Q-11 | MEDIUM     | `index.js`(`refreshPrinterList`)  | 硬编码 2s `setTimeout` 等刷新,慢客户端返回陈旧列表(注释已自认);重复调用产生重叠定时器                     |
+| Q-12 | MEDIUM     | `scripts/createExe.js`            | `exec` 字符串拼接 shell 命令,路径含 `"`/元字符即破。建议 `spawn`+参数数组                                 |
+| Q-13 | MEDIUM     | `scripts/fetchNode.js`            | 下载 `node.exe` 无校验和/签名验证                                                                         |
+| Q-14 | MEDIUM     | `start.js`                        | 全硬编码中文 UI,与项目其余 i18n 不一致                                                                    |
+| Q-15 | MEDIUM     | `index.js` + locales              | i18n key `%s client: %s result, taskId: %s` 未在 en/zh 定义;i18n 默认 `updateFiles` 可能运行时回写 locale |
+| Q-16 | MEDIUM     | `src/config.js` / `src/log.js`    | `new Promise` 内包裹回调式 `fs.*`;Node≥24 可直接用 `fs/promises`+`await`                                  |
+| Q-17 | LOW        | `index.js:18`                     | 依赖已弃用的 userland `punycode`,可用 WHATWG `URL` 主机名解析替代                                         |
+| Q-18 | LOW        | `init-config.js` / `config.js`    | `DEFAULT_INIT_CONFIG` 与 `DEFAULT_CONFIG` 重复,手工同步                                                   |
+| Q-19 | LOW        | `scripts/createExe.js`            | `temp7zFile` 声明后从不赋值,`finally` 分支死代码                                                          |
+| Q-20 | LOW        | `src/config.js`                   | `readConfig()` 解析出共享可变单例引用而非快照                                                             |
+| Q-21 | LOW        | `index.js`(`isFileExportEnabled`) | `capabilities` 由客户端自报,服务端不校验形状(同 SEC-8)                                                    |
+| Q-22 | LOW        | `src/init-config.js`              | `buildInitConfig` 仅被测试引用,生产未用,与 `normalizeConfig` 逻辑重叠                                     |
+| Q-23 | LOW        | `init.js` / `start.js`            | 创建 `readline` 接口仅用于 `rl.close()`,inquirer v14 自管终端,属冗余                                      |
+
+## D. 为何未纳入本次简化(保持行为不变 + 风险控制)
+
+- `index.js` **无单元测试**,对其改动只做可逐行论证等价的去重(S1/S2)。任何涉及错误处理/语义的修改(Q-1、Q-2、Q-8、SEC-\*)都会改变可观察行为或需新增测试,故剥离。
+- 安全整改(SEC-1 密钥轮换、SEC-2 协议改造、SEC-3 重写匹配算法)必须独立评审与灰度,不混入「纯去重」。
+- 死/冗余代码(Q-22/Q-23)虽可删,但受集成测试/单测约束,移除需连带改测试,留待一致性清理 PR。
+
+---
+
+## E. 文档与代码偏差(供 README 修订)
+
+| README 处                                          | 实际代码                                                                      |
+| -------------------------------------------------- | ----------------------------------------------------------------------------- |
+| 默认 token 写作 `hiiprint`                         | `DEFAULT_CONFIG.token = 'vue-plugin-hiprint'`;仓库 `config.json` 为 `hiprint` |
+| `node run ./dist/init`、`node ./dist/index`        | `package.json` scripts 为 `node ./init.js` / `node ./index.js`                |
+| 未明确 `defaultPrinterOnly` 无默认打印机时回退全量 | `protocol.filterPrinters` 确有回退                                            |
+
+## F. 建议的后续 PR 拆分(各自独立、可回滚,按优先级)
+
+1. **【最高】安全-密钥**:吊销并轮换 `*.printjs.cn` 证书;`git filter-repo` 清除 `src/ssl.*` 历史;加入 `.gitignore`;rollup/Dockerfile 改运行时挂载(SEC-1/SEC-6)。
+2. **【最高】安全-鉴权算法**:`tokenMatches` 改 O(n·m) 非回溯字符串扫描(SEC-3);鉴权加 IP 限流(SEC-7)。
+3. **【高】安全-越权**:回执路径改服务端 `taskId→发起方 socketId` 路由或校验同 token(SEC-2),配回归测试。
+4. **【高】安全-准入**:拒绝默认 token 启动 + 自动生成随机 token(SEC-4);`cors.origin` 改白名单(SEC-5)。
+5. **【高】健壮性**:Q-1/Q-2/Q-3/Q-4/Q-5/Q-7 错误处理,各配测试。
+6. **【中】内存/校验**:`CLIENT` token 清理(SEC-9/Q-6);`clientInfo`/`file.export` 字段白名单与单字段化(SEC-8/SEC-11)。
+7. **【中】信息泄露**:`serverInfo` 按 token 过滤、token 掩码、test 模式缩短超时(SEC-10/SEC-12/SEC-13)。
+8. **【低】一致性清理**:Q-15 i18n 缺键、`var`→`let`、`readline` 冗余、默认配置去重、死代码、`fs/promises`。
+9. **【低】文档**:按 E 区修订 README。
+
+> 严重度汇总:CRITICAL ×4(SEC-1/2/3、Q-1)· HIGH ×10 · MEDIUM ×10 · LOW ×9。生产部署前应优先处理 F 区 1–4 项。
