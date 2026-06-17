@@ -45,8 +45,10 @@ function isValidBase64(value) {
   return true;
 }
 
+const WHITESPACE_PATTERN = /\s/;
+
 function isWhitespaceChar(char) {
-  return /\s/.test(char);
+  return WHITESPACE_PATTERN.test(char);
 }
 
 /**
@@ -157,20 +159,22 @@ function base64DecodedByteLength(value) {
 
 function fileExportPayloadBytes(options) {
   // Both `payload` and `data` are forwarded verbatim to the print client, so
-  // every payload-bearing field must be measured. Otherwise a small valid
-  // `payload` could shepherd an oversized `data` field past the size limit.
+  // the byte budget is the SUM of every payload-bearing field present. A single
+  // field decodes to exactly its own size (unchanged from before); when both
+  // are present, summing prevents splitting an oversized transfer across the
+  // two fields to slip past the limit.
   const fields = [];
   if (typeof options?.payload === 'string') fields.push(options.payload);
   if (typeof options?.data === 'string') fields.push(options.data);
   if (fields.length === 0) return undefined;
 
-  let maxBytes = 0;
+  let totalBytes = 0;
   for (const field of fields) {
     const bytes = base64DecodedByteLength(field);
     if (bytes === null) return null;
-    maxBytes = Math.max(maxBytes, bytes);
+    totalBytes += bytes;
   }
-  return maxBytes;
+  return totalBytes;
 }
 
 export function validateFileExportTask(
@@ -200,10 +204,9 @@ export function validateFileExportTask(
     };
   }
 
-  if (
-    (declaredBytes !== undefined && declaredBytes > maxBytes) ||
-    (actualBytes !== undefined && actualBytes > maxBytes)
-  ) {
+  // Both values are guaranteed defined here (the guards above return early on
+  // null/undefined), so the size checks compare numbers directly.
+  if (declaredBytes > maxBytes || actualBytes > maxBytes) {
     return {
       ok: false,
       code: FILE_EXPORT_ERRORS.FILE_TOO_LARGE,
@@ -213,11 +216,7 @@ export function validateFileExportTask(
     };
   }
 
-  if (
-    declaredBytes !== undefined &&
-    actualBytes !== undefined &&
-    declaredBytes !== actualBytes
-  ) {
+  if (declaredBytes !== actualBytes) {
     return {
       ok: false,
       code: FILE_EXPORT_ERRORS.FILE_SIZE_MISMATCH,

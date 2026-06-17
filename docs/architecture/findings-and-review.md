@@ -26,13 +26,13 @@
 
 ## A2. 第二轮已实施(逐个修复,合法行为不变)
 
-> 分支 `fix/remediation-2026-06-17`,每项独立 commit,均经 `node --test` 与(涉及启动者)运行冒烟验证。测试由 24 项增至 **33 项**。
+> 分支 `fix/remediation-2026-06-17`,每项独立 commit,均经 `node --test` 与(涉及启动者)运行冒烟验证。测试由 24 项增至 **35 项**(含审查后续补强)。
 
 | 编号       | 级别     | 修复                                                                                                                   | 文件                           | 行为保持证据                                                                                                      |
 | ---------- | -------- | ---------------------------------------------------------------------------------------------------------------------- | ------------------------------ | ----------------------------------------------------------------------------------------------------------------- |
 | **SEC-3**  | CRITICAL | `tokenMatches` 从拼接 `\S+` 正则改为线性可达性扫描 `wildcardTokenMatch`,消除多通配符 ReDoS;顺带删死代码 `escapeRegExp` | `src/protocol.js`              | **差分测试 315 组**对照原正则逐一等价 + ReDoS 回归(原会回溯阻塞,新 8ms 返回);复杂度受 `MAX_TOKEN_LENGTH=256` 上界 |
 | **SEC-2**  | CRITICAL | 8 个回执点统一用纯函数 `replyTargetMatchesToken(io.sockets.sockets, sToken, replyId)` 守卫,阻断跨 token 伪造回执       | `index.js` + `src/protocol.js` | 合法回执的 `replyId` 必与响应方同 token(请求侧已按同一 raw token 隔离);纯函数全分支单测                           |
-| **SEC-11** | MEDIUM   | `fileExportPayloadBytes` 改为测量 `payload`/`data` 全部字段取最大值,堵住大 `data` 旁路                                 | `src/protocol.js`              | 单字段(payload 或 data)流程逐字节不变(既有 + data-only 测试);双字段大 data 被 `FILE_TOO_LARGE`/`SIZE_MISMATCH` 拦 |
+| **SEC-11** | MEDIUM   | `fileExportPayloadBytes` 改为对 `payload`/`data` 全部字段**求和**(总转发字节),堵住大 `data` 旁路与拆分绕过             | `src/protocol.js`              | 单字段(payload 或 data)流程逐字节不变(既有 + data-only 测试);双字段大 data 被 `FILE_TOO_LARGE`/`SIZE_MISMATCH` 拦 |
 | **Q-1**    | CRITICAL | SSL 证书无 `subjectAltName` 时回退主机 IP,避免 `.altNames` 解引用崩溃                                                  | `index.js`                     | 有 SAN 时分支行为不变;仅无 SAN(原必崩)改为回退                                                                    |
 | **Q-2**    | HIGH     | `readConfig().then` 增加 `.catch`:致命启动错误打印并 `exit(1)`,替代裸 unhandled rejection                              | `index.js`                     | 仅错误路径;正常启动冒烟通过                                                                                       |
 | **Q-3**    | HIGH     | SIGINT 的 `log().then` 增加 `.catch`,日志失败也能退出                                                                  | `index.js`                     | 仅关闭失败路径                                                                                                    |
@@ -45,6 +45,11 @@
 - **SEC-2**:回执隔离边界(`handshake.auth.token === sToken`)与房间/`CLIENT`/`webClients` 过滤一致;8 路径全覆盖;不误伤合法同 token。**APPROVE**。
 - **SEC-11**:仅多字段(非法/攻击)载荷被拒,合法单字段不变。**APPROVE**。
 - **Q-1/2/3/7/9**:均限于错误/边缘/等价改动,正常路径可观察行为不变。**APPROVE**。
+
+### 推送前分支级双审查(`main...HEAD` 全量 diff)
+
+- **security-reviewer**:**无 CRITICAL / 无 HIGH**。逐项确认无回归(SEC-3 差分 315 组等价、ReDoS 消除;SEC-2 八路径全覆盖、隔离用字面量严格相等;SEC-11 单字段不变、双字段拦截;Q-1/2/3/7/9 仅错误/边缘路径)。唯一 LOW(多 `*` 算子配置最坏 ~47ms)为算子可控、受 256 上界约束,无需处理。
+- **typescript-reviewer**:核心逻辑全部「确认无问题」。据其建议已落地的改进:① 补 `tokenMatches` 不依赖参照的规范断言(防未来回归);② 删 `validateFileExportTask` 中恒真的 `!== undefined` 死守卫;③ 文件导出字段由「取最大值」改为「**求和**」(总转发字节更保守,合法单字段仍逐字节不变);④ whitespace 正则提为模块常量。一条 LOW(helper 源序在 `CLIENT` 声明之前)经评估仅为外观、在无测试的 `index.js` 上重排徒增风险,**不采纳**。测试由 33 增至 **35**。
 
 ---
 

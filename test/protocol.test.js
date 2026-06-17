@@ -54,6 +54,18 @@ describe('tokenMatches', () => {
     assert.equal(tokenMatches('hiprint', 'x'.repeat(257)), false);
     assert.equal(tokenMatches('x'.repeat(257), 'x'.repeat(257)), false);
   });
+
+  // Canonical, hand-specified expectations that do not depend on the regex
+  // reference below, so a future change to wildcardTokenMatch is caught even if
+  // the reference were also wrong.
+  it('matches canonical wildcard cases with explicit expectations', () => {
+    assert.equal(tokenMatches('a*b*c', 'axbxc'), true);
+    assert.equal(tokenMatches('a.b*c+d', 'a.b-c+d'), true); // metachars literal
+    assert.equal(tokenMatches('*', 'abc'), true);
+    assert.equal(tokenMatches('*', 'a b'), false); // whitespace stops a wildcard
+    assert.equal(tokenMatches('a**b', 'aXb'), false); // double star needs 2 chars
+    assert.equal(tokenMatches('a**b', 'aXYb'), true);
+  });
 });
 
 // Reference implementation: the original regex-based wildcard match. Used only
@@ -259,7 +271,7 @@ describe('validateFileExportTask', () => {
   });
 
   it('measures every payload field so a large data field cannot bypass the limit', () => {
-    const smallPayload = Buffer.from('hi').toString('base64');
+    const smallPayload = Buffer.from('hi').toString('base64'); // 2 bytes
     const hugeData = Buffer.alloc(MAX_FILE_EXPORT_BYTES + 1).toString('base64');
     const result = validateFileExportTask({
       size: 2,
@@ -268,7 +280,21 @@ describe('validateFileExportTask', () => {
     });
     assert.equal(result.ok, false);
     assert.equal(result.code, FILE_EXPORT_ERRORS.FILE_TOO_LARGE);
-    assert.equal(result.actualBytes, MAX_FILE_EXPORT_BYTES + 1);
+    // Summed across both fields: 2 + (MAX + 1).
+    assert.equal(result.actualBytes, MAX_FILE_EXPORT_BYTES + 3);
+  });
+
+  it('sums payload and data so a split oversize transfer is rejected', () => {
+    const half = Math.floor(MAX_FILE_EXPORT_BYTES / 2) + 1;
+    const field = Buffer.alloc(half).toString('base64');
+    const result = validateFileExportTask({
+      size: half * 2,
+      payload: field,
+      data: field,
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.code, FILE_EXPORT_ERRORS.FILE_TOO_LARGE);
+    assert.equal(result.actualBytes, half * 2);
   });
 
   it('rejects when any payload field is not valid base64', () => {
