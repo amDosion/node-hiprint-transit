@@ -14,10 +14,6 @@ export function filterPrinters(printerList, defaultPrinterOnly) {
   return defaults.length > 0 ? defaults : printerList;
 }
 
-function escapeRegExp(value) {
-  return value.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
-}
-
 function isBase64Char(charCode) {
   return (
     (charCode >= 65 && charCode <= 90) ||
@@ -49,6 +45,65 @@ function isValidBase64(value) {
   return true;
 }
 
+function isWhitespaceChar(char) {
+  return /\s/.test(char);
+}
+
+/**
+ * Behavior-equivalent to `/^seg0\S+seg1\S+...segN$/`, where every `*` in the
+ * configured token expands to one-or-more non-whitespace characters. It is
+ * implemented as a linear left-to-right reachability scan instead of a regex
+ * so that configured tokens with multiple `*` cannot trigger catastrophic
+ * backtracking (ReDoS) in the authentication middleware.
+ *
+ * @param {string} configuredToken
+ * @param {string} candidateToken
+ * @returns {boolean}
+ */
+function wildcardTokenMatch(configuredToken, candidateToken) {
+  const segments = configuredToken.split('*');
+  if (segments.length === 1) {
+    return configuredToken === candidateToken;
+  }
+  if (!candidateToken.startsWith(segments[0])) {
+    return false;
+  }
+
+  const length = candidateToken.length;
+  // Positions in the candidate we can be at after matching the segments so far.
+  let reachable = new Set([segments[0].length]);
+
+  for (let index = 1; index < segments.length; index++) {
+    const segment = segments[index];
+    const isLast = index === segments.length - 1;
+    const next = new Set();
+
+    for (const pos of reachable) {
+      // The `*` before this segment must consume one or more non-whitespace
+      // characters, so the segment can start anywhere in (pos, runEnd].
+      let runEnd = pos;
+      while (runEnd < length && !isWhitespaceChar(candidateToken[runEnd])) {
+        runEnd++;
+      }
+      for (let start = pos + 1; start <= runEnd; start++) {
+        if (!candidateToken.startsWith(segment, start)) continue;
+        const end = start + segment.length;
+        if (end > length) continue;
+        if (isLast) {
+          if (end === length) return true;
+        } else {
+          next.add(end);
+        }
+      }
+    }
+
+    if (isLast) return false;
+    reachable = next;
+  }
+
+  return false;
+}
+
 export function tokenMatches(configuredToken, candidateToken) {
   if (typeof configuredToken !== 'string' || configuredToken.length === 0) {
     return false;
@@ -62,8 +117,7 @@ export function tokenMatches(configuredToken, candidateToken) {
   ) {
     return false;
   }
-  const pattern = configuredToken.split('*').map(escapeRegExp).join('\\S+');
-  return new RegExp(`^${pattern}$`).test(candidateToken);
+  return wildcardTokenMatch(configuredToken, candidateToken);
 }
 
 function declaredFileExportBytes(options) {

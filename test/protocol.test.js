@@ -55,6 +55,88 @@ describe('tokenMatches', () => {
   });
 });
 
+// Reference implementation: the original regex-based wildcard match. Used only
+// to prove the linear rewrite is behavior-equivalent on non-pathological input.
+function regexTokenMatches(configuredToken, candidateToken) {
+  if (typeof configuredToken !== 'string' || configuredToken.length === 0) {
+    return false;
+  }
+  if (typeof candidateToken !== 'string' || candidateToken.length === 0) {
+    return false;
+  }
+  if (configuredToken.length > 256 || candidateToken.length > 256) {
+    return false;
+  }
+  const escapeRegExp = (value) => value.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
+  const pattern = configuredToken.split('*').map(escapeRegExp).join('\\S+');
+  return new RegExp(`^${pattern}$`).test(candidateToken);
+}
+
+describe('tokenMatches equivalence with the original regex semantics', () => {
+  const configs = [
+    'hiprint',
+    'hiprint*',
+    '*hiprint',
+    'hi*print',
+    'a*b*c',
+    'a**b',
+    '*',
+    '**',
+    'a.b*c+d',
+    'x*',
+    '*y',
+    'token*123',
+    'a*a*a',
+    'b c*d',
+    'a* *c',
+  ];
+  const candidates = [
+    'hiprint',
+    'hiprint-office',
+    'hiprint office',
+    'xhiprint',
+    'hiXprint',
+    'axbxc',
+    'aXXb',
+    'aXb',
+    'abc',
+    'a b',
+    'x',
+    'xy',
+    'token-9-123',
+    'aaa',
+    'aa',
+    'a',
+    'hi print',
+    'a.b-c+d',
+    'b cXd',
+    'aX c',
+    'aXbZc',
+  ];
+
+  it('matches the regex result for every config/candidate pair', () => {
+    for (const config of configs) {
+      for (const candidate of candidates) {
+        assert.equal(
+          tokenMatches(config, candidate),
+          regexTokenMatches(config, candidate),
+          `mismatch for config=${JSON.stringify(config)} candidate=${JSON.stringify(candidate)}`,
+        );
+      }
+    }
+  });
+
+  it('resists ReDoS for multi-wildcard tokens (returns quickly)', () => {
+    // A long non-whitespace run that ultimately fails the trailing literal:
+    // the original regex catastrophically backtracks across the five `\S+`
+    // groups here, while the linear scan returns immediately. node:test would
+    // time out if it hung.
+    const evil = 'a*a*a*a*a*a';
+    const candidate = 'a'.repeat(251) + 'b';
+    assert.equal(tokenMatches(evil, candidate), false);
+  });
+});
+
 describe('validateFileExportTask', () => {
   it('accepts valid base64 payloads within the configured limit', () => {
     assert.deepEqual(
