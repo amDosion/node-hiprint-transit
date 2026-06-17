@@ -4,6 +4,7 @@ import {
   FILE_EXPORT_ERRORS,
   MAX_FILE_EXPORT_BYTES,
   filterPrinters,
+  replyTargetMatchesToken,
   tokenMatches,
   validateFileExportTask,
 } from '../src/protocol.js';
@@ -134,6 +135,36 @@ describe('tokenMatches equivalence with the original regex semantics', () => {
     const evil = 'a*a*a*a*a*a';
     const candidate = 'a'.repeat(251) + 'b';
     assert.equal(tokenMatches(evil, candidate), false);
+  });
+});
+
+describe('replyTargetMatchesToken', () => {
+  const makeSockets = (entries) =>
+    new Map(
+      entries.map(([id, token]) => [id, { handshake: { auth: { token } } }]),
+    );
+
+  it('allows a reply only when the target shares the responder token', () => {
+    const sockets = makeSockets([
+      ['web-a', 'token-a'],
+      ['web-b', 'token-b'],
+    ]);
+    assert.equal(replyTargetMatchesToken(sockets, 'token-a', 'web-a'), true);
+    assert.equal(replyTargetMatchesToken(sockets, 'token-a', 'web-b'), false);
+  });
+
+  it('rejects unknown, missing, or non-string reply ids', () => {
+    const sockets = makeSockets([['web-a', 'token-a']]);
+    assert.equal(replyTargetMatchesToken(sockets, 'token-a', 'gone'), false);
+    assert.equal(replyTargetMatchesToken(sockets, 'token-a', ''), false);
+    assert.equal(replyTargetMatchesToken(sockets, 'token-a', undefined), false);
+    assert.equal(replyTargetMatchesToken(sockets, 'token-a', 123), false);
+  });
+
+  it('rejects when the socket registry or handshake is absent', () => {
+    assert.equal(replyTargetMatchesToken(undefined, 't', 'id'), false);
+    const broken = new Map([['id', {}]]);
+    assert.equal(replyTargetMatchesToken(broken, 't', 'id'), false);
   });
 });
 

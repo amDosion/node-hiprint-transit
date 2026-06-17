@@ -120,6 +120,26 @@ export function tokenMatches(configuredToken, candidateToken) {
   return wildcardTokenMatch(configuredToken, candidateToken);
 }
 
+/**
+ * Whether a reply may be routed to `replyId`. A reply is only allowed when the
+ * target socket still exists and was authenticated with the same raw token as
+ * the responder, which prevents a client under one token from delivering forged
+ * callbacks to sockets under a different token.
+ *
+ * @param {{ get?: (id: string) => ({ handshake?: { auth?: { token?: string } } } | undefined) }} sockets
+ *   The Socket.IO socket registry (`io.sockets.sockets`) or any Map-like with `.get`.
+ * @param {string} sToken - The responder's authenticated token.
+ * @param {unknown} replyId - The reply target socket id supplied by the client.
+ * @returns {boolean}
+ */
+export function replyTargetMatchesToken(sockets, sToken, replyId) {
+  if (typeof replyId !== 'string' || replyId.length === 0) {
+    return false;
+  }
+  const target = sockets?.get?.(replyId);
+  return target?.handshake?.auth?.token === sToken;
+}
+
 function declaredFileExportBytes(options) {
   const size = Number(options?.size);
   if (Number.isFinite(size) && size >= 0) return size;

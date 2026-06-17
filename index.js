@@ -20,6 +20,7 @@ import log from './src/log.js';
 import { readConfig, getIPAddress } from './src/config.js';
 import {
   filterPrinters,
+  replyTargetMatchesToken,
   tokenMatches,
   validateFileExportTask,
 } from './src/protocol.js';
@@ -288,14 +289,19 @@ readConfig().then((CONFIG) => {
 
     // Make a ipp printer connected event to reply client
     socket.on('ippPrinterConnected', (options) => {
-      if (options.replyId && options.printer) {
+      if (
+        options.printer &&
+        replyTargetMatchesToken(io.sockets.sockets, sToken, options.replyId)
+      ) {
         socket.to(options.replyId).emit('ippPrinterConnected', options.printer);
       }
     });
 
     // Make a ipp printer callback to reply client
     socket.on('ippPrinterCallback', (options, res) => {
-      if (options.replyId) {
+      if (
+        replyTargetMatchesToken(io.sockets.sockets, sToken, options.replyId)
+      ) {
         socket.to(options.replyId).emit('ippPrinterCallback', options, res);
       }
     });
@@ -309,7 +315,9 @@ readConfig().then((CONFIG) => {
 
     // Make a ipp request callback to reply client
     socket.on('ippRequestCallback', (options, res) => {
-      if (options.replyId) {
+      if (
+        replyTargetMatchesToken(io.sockets.sockets, sToken, options.replyId)
+      ) {
         socket.to(options.replyId).emit('ippRequestCallback', options, res);
       }
     });
@@ -339,7 +347,9 @@ readConfig().then((CONFIG) => {
 
       // render event success callback
       socket.on(`${event}-success`, (options) => {
-        if (options.replyId) {
+        if (
+          replyTargetMatchesToken(io.sockets.sockets, sToken, options.replyId)
+        ) {
           socket.to(options.replyId).emit(`${event}-success`, options);
           log(
             i18n.__(
@@ -354,7 +364,9 @@ readConfig().then((CONFIG) => {
 
       // render event error callback
       socket.on(`${event}-error`, (options) => {
-        if (options.replyId) {
+        if (
+          replyTargetMatchesToken(io.sockets.sockets, sToken, options.replyId)
+        ) {
           socket.to(options.replyId).emit(`${event}-error`, options);
           log(
             i18n.__(
@@ -414,7 +426,9 @@ readConfig().then((CONFIG) => {
 
     fileExportReplyEvents.forEach((event) => {
       socket.on(event, (options) => {
-        if (options?.replyId) {
+        if (
+          replyTargetMatchesToken(io.sockets.sockets, sToken, options?.replyId)
+        ) {
           socket.to(options.replyId).emit(event, options);
           log(
             i18n.__(
@@ -430,7 +444,9 @@ readConfig().then((CONFIG) => {
 
     // Make a success callback to reply client
     socket.on('success', (options) => {
-      if (options.replyId) {
+      if (
+        replyTargetMatchesToken(io.sockets.sockets, sToken, options.replyId)
+      ) {
         socket.to(options.replyId).emit('success', options);
         log(
           i18n.__(
@@ -445,7 +461,9 @@ readConfig().then((CONFIG) => {
 
     // Make a error callback to reply client
     socket.on('error', (options) => {
-      if (options.replyId) {
+      if (
+        replyTargetMatchesToken(io.sockets.sockets, sToken, options.replyId)
+      ) {
         socket.to(options.replyId).emit('error', options);
         log(
           i18n.__(
