@@ -48,6 +48,38 @@ function isFileExportEnabled(clientRecord) {
   return clientRecord?.capabilities?.fileExport?.enabled === true;
 }
 
+function collectPrinterList(clients, defaultPrinterOnly) {
+  const allPrinterList = [];
+  Object.keys(clients).forEach((key) => {
+    const client = clients[key];
+    filterPrinters(client.printerList, defaultPrinterOnly).forEach(
+      (printer) => {
+        allPrinterList.push({
+          ...printer,
+          server: Object.assign({}, client, {
+            clientId: key,
+            printerList: undefined,
+          }),
+        });
+      },
+    );
+  });
+  return allPrinterList;
+}
+
+function relayToTargetClient(socket, sToken, event, options) {
+  if (!options.client) {
+    socket.emit('error', { msg: 'Client must be specified.' });
+    return false;
+  }
+  if (!CLIENT.get(sToken)[options.client]) {
+    socket.emit('error', { msg: 'Client is not exist.' });
+    return false;
+  }
+  socket.to(options.client).emit(event, { ...options, replyId: socket.id });
+  return true;
+}
+
 // Setup i18n
 const i18n = new I18n({
   locales: ['en', 'zh'],
@@ -186,23 +218,10 @@ readConfig().then((CONFIG) => {
         socket.emit('clients', CLIENT.get(sToken));
 
         // Send all printer list to web client
-        const allPrinterList = [];
-        const clients = CLIENT.get(sToken);
-        Object.keys(clients).forEach((key) => {
-          const client = clients[key];
-          filterPrinters(client.printerList, defaultPrinterOnly).forEach(
-            (printer) => {
-              allPrinterList.push({
-                ...printer,
-                server: Object.assign({}, client, {
-                  clientId: key,
-                  printerList: undefined,
-                }),
-              });
-            },
-          );
-        });
-        socket.emit('printerList', allPrinterList);
+        socket.emit(
+          'printerList',
+          collectPrinterList(CLIENT.get(sToken), defaultPrinterOnly),
+        );
       }
     } else {
       log(i18n.__('Client connected: %s', `${socket.id} | ${sToken} | (test)`));
@@ -245,23 +264,10 @@ readConfig().then((CONFIG) => {
       // Just wait 2 seconds for the client to update the printer list
       // Of course, this is not a good way to do it. But it’s not like it can’t be used 🤪
       setTimeout(() => {
-        const allPrinterList = [];
-        const clients = CLIENT.get(sToken);
-        Object.keys(clients).forEach((key) => {
-          const client = clients[key];
-          filterPrinters(client.printerList, defaultPrinterOnly).forEach(
-            (printer) => {
-              allPrinterList.push({
-                ...printer,
-                server: Object.assign({}, client, {
-                  clientId: key,
-                  printerList: undefined,
-                }),
-              });
-            },
-          );
-        });
-        socket.emit('printerList', allPrinterList);
+        socket.emit(
+          'printerList',
+          collectPrinterList(CLIENT.get(sToken), defaultPrinterOnly),
+        );
       }, 1000 * 2);
     });
 
@@ -275,21 +281,8 @@ readConfig().then((CONFIG) => {
 
     // Make a ipp print to electron-hiprint client
     socket.on('ippPrint', (options) => {
-      if (options.client) {
-        if (!CLIENT.get(sToken)[options.client]) {
-          socket.emit('error', {
-            msg: 'Client is not exist.',
-          });
-          return;
-        }
-        socket
-          .to(options.client)
-          .emit('ippPrint', { ...options, replyId: socket.id });
+      if (relayToTargetClient(socket, sToken, 'ippPrint', options)) {
         log(i18n.__('%s send ippPrint to %s', socket.id, options.client));
-      } else {
-        socket.emit('error', {
-          msg: 'Client must be specified.',
-        });
       }
     });
 
@@ -309,21 +302,8 @@ readConfig().then((CONFIG) => {
 
     // Make a ipp request to electron-hiprint client
     socket.on('ippRequest', (options) => {
-      if (options.client) {
-        if (!CLIENT.get(sToken)[options.client]) {
-          socket.emit('error', {
-            msg: 'Client is not exist.',
-          });
-          return;
-        }
-        socket
-          .to(options.client)
-          .emit('ippRequest', { ...options, replyId: socket.id });
+      if (relayToTargetClient(socket, sToken, 'ippRequest', options)) {
         log(i18n.__('%s send ippRequest to %s', socket.id, options.client));
-      } else {
-        socket.emit('error', {
-          msg: 'Client must be specified.',
-        });
       }
     });
 

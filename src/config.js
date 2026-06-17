@@ -110,10 +110,3 @@ export function getIPAddress() {
     }
   }
 }
-
-export default {
-  readConfig,
-  writeConfig,
-  normalizeConfig,
-  getIPAddress,
-};
